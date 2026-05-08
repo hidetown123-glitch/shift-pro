@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Shift Pro</title>
+<style>
+body{
+    font-family:sans-serif;
+    margin:0;
+    background:#eee;
+}
+.top{
+    padding:10px;
+}
+input,button{
+    height:35px;
+    margin:2px;
+}
+.scroll{
+    overflow-x:auto;
+    white-space:nowrap;
+    margin-bottom:10px;
+}
+.store-btn,.staff-btn{
+    display:inline-block;
+}
+#calendar{
+    display:grid;
+    grid-template-columns:repeat(7,1fr);
+    gap:4px;
+    padding:10px;
+}
+.day{
+    background:white;
+    border-radius:8px;
+    min-height:90px;
+    padding:4px;
+    cursor:pointer;
+}
+.hasShift{
+    background:#ffcccc;
+}
+.modal{
+    position:fixed;
+    inset:0;
+    background:rgba(0,0,0,0.5);
+    display:none;
+    justify-content:center;
+    align-items:center;
+}
+.modal-content{
+    background:white;
+    width:95%;
+    max-height:90%;
+    overflow:auto;
+    border-radius:10px;
+    padding:10px;
+}
+.week-grid{
+    overflow:auto;
+}
+table{
+    border-collapse:collapse;
+    width:100%;
+}
+td,th{
+    border:1px solid #ccc;
+    padding:4px;
+    text-align:center;
+}
+</style>
+</head>
+<body>
+
+<div class="top">
+    <input id="storeName" placeholder="店舗名">
+    <button onclick="addStore()">追加</button>
+    <button onclick="deleteStore()">削除</button>
+    <button onclick="closeApp()">終了</button>
+
+    <div class="scroll" id="storeList"></div>
+
+    <input id="staffName" placeholder="名前">
+    <input id="staffWage" placeholder="時給">
+    <button onclick="addStaff()">追加</button>
+    <button onclick="deleteStaff()">削除</button>
+
+    <div id="selectedStaff">未選択</div>
+
+    <div class="scroll" id="staffList"></div>
+
+    <button onclick="showSalary()">月給表示</button>
+    <button onclick="showWeekTable()">週シフト表</button>
+
+    <br>
+
+    <input id="targetInput" placeholder="目標金額">
+    <button onclick="setTarget()">設定</button>
+    <span id="percentLabel">-</span>
+
+    <h2>
+        <button onclick="prevMonth()">←</button>
+        <span id="monthLabel"></span>
+        <button onclick="nextMonth()">→</button>
+    </h2>
+</div>
+
+<div id="weekdays"></div>
+<div id="calendar"></div>
+
+<div class="modal" id="modal">
+    <div class="modal-content" id="modalContent"></div>
+</div>
+
+<script>
+let data = JSON.parse(localStorage.getItem("shift_pro") || '{"stores":{}}');
+
+if(Object.keys(data.stores).length===0){
+    data.stores["店舗1"]={
+        staff:{},
+        shifts:[],
+        targets:{}
+    };
+}
+
+let currentStore = Object.keys(data.stores)[0];
+let selectedStaff = "";
+let currentDate = new Date();
+
+function save(){
+    localStorage.setItem("shift_pro", JSON.stringify(data));
+}
+
+function getStore(){
+    return data.stores[currentStore];
+}
+
+function toMinutes(t){
+    if(!t) return null;
+    t = String(t).padStart(4,"0");
+    return parseInt(t.slice(0,2))*60 + parseInt(t.slice(2));
+}
+
+function toHHMM(m){
+    m = m % 1440;
+    return String(Math.floor(m/60)).padStart(2,"0")+":"+
+           String(m%60).padStart(2,"0");
+}
+
+function calcCost(s){
+    let wage = getStore().staff[s.name] || 0;
+    let st = s.start;
+    let en = s.end;
+
+    if(en<=st) en+=1440;
+
+    let cost = 0;
+
+    for(let t=st;t<en;t+=30){
+
+        let inBreak = false;
+
+        for(let b of s.breaks){
+            let bs=b.start;
+            let be=b.end;
+            if(be<=bs) be+=1440;
+
+            if(t>=bs && t<be){
+                inBreak=true;
+            }
+        }
+
+        if(inBreak) continue;
+
+        let mm=t%1440;
+        let night = (mm>=1320 || mm<300);
+
+        let w = night ? wage*1.25 : wage;
+        cost += w*0.5;
+    }
+
+    return Math.floor(cost);
+}
+
+function addStore(){
+    let name=document.getElementById("storeName").value;
+    if(!name) return;
+
+    data.stores[name]={
+        staff:{},
+        shifts:[],
+        targets:{}
+    };
+
+    currentStore=name;
+    save();
+    updateAll();
+}
+
+function deleteStore(){
+    if(Object.keys(data.stores).length<=1) return;
+
+    delete data.stores[currentStore];
+    currentStore=Object.keys(data.stores)[0];
+
+    save();
+    updateAll();
+}
+
+function addStaff(){
+    let n=document.getElementById("staffName").value;
+    let w=document.getElementById("staffWage").value;
+
+    if(!n || !w) return;
+
+    getStore().staff[n]=parseInt(w);
+
+    save();
+    updateAll();
+
+    document.getElementById("staffName").value="";
+    document.getElementById("staffWage").value="";
+}
+
+function deleteStaff(){
+    if(!selectedStaff) return;
+
+    delete getStore().staff[selectedStaff];
+
+    getStore().shifts = getStore().shifts.filter(
+        s=>s.name!==selectedStaff
+    );
+
+    selectedStaff="";
+
+    save();
+    updateAll();
+}
+
+function buildStores(){
+    let div=document.getElementById("storeList");
+    div.innerHTML="";
+
+    for(let s in data.stores){
+        let b=document.createElement("button");
+        b.textContent=s;
+        b.className="store-btn";
+        b.onclick=()=>{
+            currentStore=s;
+            updateAll();
+        };
+        div.appendChild(b);
+    }
+}
+
+function buildStaff(){
+    let div=document.getElementById("staffList");
+    div.innerHTML="";
+
+    for(let s in getStore().staff){
+        let b=document.createElement("button");
+        b.textContent=s;
+        b.className="staff-btn";
+        b.onclick=()=>{
+            selectedStaff=s;
+            document.getElementById("selectedStaff").textContent="選択中:"+s;
+        };
+        div.appendChild(b);
+    }
+}
+
+function buildCalendar(){
+
+    const y=currentDate.getFullYear();
+    const m=currentDate.getMonth();
+
+    document.getElementById("monthLabel").textContent=
+        y+"年"+(m+1)+"月";
+
+    let cal=document.getElementById("calendar");
+    cal.innerHTML="";
+
+    let first=new Date(y,m,1);
+    let last=new Date(y,m+1,0);
+
+    let start=(first.getDay()+6)%7;
+
+    for(let i=0;i<start;i++){
+        let d=document.createElement("div");
+        cal.appendChild(d);
+    }
+
+    for(let day=1;day<=last.getDate();day++){
+
+        let ds=
+            y+"-"+
+            String(m+1).padStart(2,"0")+"-"+
+            String(day).padStart(2,"0");
+
+        let shifts=getStore().shifts.filter(s=>s.date===ds);
+
+        let total=0;
+        shifts.forEach(s=>total+=calcCost(s));
+
+        let div=document.createElement("div");
+        div.className="day";
+
+        if(total>0) div.classList.add("hasShift");
+
+        div.innerHTML=
+            "<b>"+day+"</b><br>"+
+            (total>0 ? "¥"+total : "");
+
+        div.onclick=()=>openDay(ds);
+
+        cal.appendChild(div);
+    }
+}
+
+function openDay(ds){
+
+    let modal=document.getElementById("modal");
+    let content=document.getElementById("modalContent");
+
+    content.innerHTML="";
+
+    let h=document.createElement("h3");
+    h.textContent=ds;
+    content.appendChild(h);
+
+    let st=document.createElement("input");
+    st.placeholder="0900";
+
+    let en=document.createElement("input");
+    en.placeholder="1800";
+
+    let btn=document.createElement("button");
+    btn.textContent="追加";
+
+    btn.onclick=()=>{
+
+        if(!selectedStaff){
+            alert("スタッフ未選択");
+            return;
+        }
+
+        let s=toMinutes(st.value);
+        let e=toMinutes(en.value);
+
+        if(s==null || e==null) return;
+
+        if(e<=s) e+=1440;
+
+        getStore().shifts.push({
+            name:selectedStaff,
+            start:s,
+            end:e,
+            breaks:[],
+            date:ds
+        });
+
+        save();
+        updateAll();
+        openDay(ds);
+    };
+
+    content.appendChild(st);
+    content.appendChild(en);
+    content.appendChild(btn);
+
+    content.appendChild(document.createElement("hr"));
+
+    getStore().shifts
+    .filter(s=>s.date===ds)
+    .forEach(shift=>{
+
+        let d=document.createElement("div");
+
+        d.innerHTML=
+            shift.name+" "+
+            toHHMM(shift.start)+"-"+toHHMM(shift.end)+
+            " ¥"+calcCost(shift);
+
+        let edit=document.createElement("button");
+        edit.textContent="編集";
+
+        edit.onclick=()=>{
+            let ns=prompt("開始HHMM",toHHMM(shift.start).replace(":",""));
+            let ne=prompt("終了HHMM",toHHMM(shift.end).replace(":",""));
+
+            shift.start=toMinutes(ns);
+            shift.end=toMinutes(ne);
+
+            save();
+            updateAll();
+            openDay(ds);
+        };
+
+        let br=document.createElement("button");
+        br.textContent="休憩";
+
+        br.onclick=()=>{
+            let bs=prompt("休憩開始","0900");
+            let be=prompt("休憩終了","0930");
+
+            shift.breaks.push({
+                start:toMinutes(bs),
+                end:toMinutes(be)
+            });
+
+            save();
+            updateAll();
+            openDay(ds);
+        };
+
+        let del=document.createElement("button");
+        del.textContent="削除";
+
+        del.onclick=()=>{
+            getStore().shifts =
+                getStore().shifts.filter(x=>x!==shift);
+
+            save();
+            updateAll();
+            openDay(ds);
+        };
+
+        d.appendChild(edit);
+        d.appendChild(br);
+        d.appendChild(del);
+
+        content.appendChild(d);
+
+        shift.breaks.forEach(b=>{
+
+            let bb=document.createElement("div");
+
+            bb.innerHTML=
+                "休憩 "+
+                toHHMM(b.start)+"-"+toHHMM(b.end);
+
+            let db=document.createElement("button");
+            db.textContent="削除";
+
+            db.onclick=()=>{
+                shift.breaks =
+                    shift.breaks.filter(x=>x!==b);
+
+                save();
+                updateAll();
+                openDay(ds);
+            };
+
+            bb.appendChild(db);
+
+            content.appendChild(bb);
+        });
+
+        content.appendChild(document.createElement("hr"));
+    });
+
+    let close=document.createElement("button");
+    close.textContent="戻る";
+    close.onclick=()=>modal.style.display="none";
+
+    content.appendChild(close);
+
+    modal.style.display="flex";
+}
+
+function showSalary(){
+
+    let ym =
+        currentDate.getFullYear()+"-"+
+        String(currentDate.getMonth()+1).padStart(2,"0");
+
+    let html="<h2>月給一覧</h2>";
+
+    let totalAll=0;
+
+    for(let n in getStore().staff){
+
+        let total=0;
+
+        getStore().shifts.forEach(s=>{
+            if(s.name===n && s.date.startsWith(ym)){
+                total+=calcCost(s);
+            }
+        });
+
+        totalAll+=total;
+
+        html += "<div>"+n+" : ¥"+Math.floor(total)+"</div>";
+    }
+
+    html += "<hr><div>合計 : ¥"+Math.floor(totalAll)+"</div>";
+    html += '<br><button onclick="document.getElementById(\'modal\').style.display=\'none\'">戻る</button>';
+
+    document.getElementById("modalContent").innerHTML=html;
+    document.getElementById("modal").style.display="flex";
+}
+
+function showWeekTable(){
+
+    let base=new Date(currentDate);
+
+    let day=base.getDay();
+    day=(day===0?7:day)-1;
+
+    base.setDate(base.getDate()-day);
+
+    let days=[];
+
+    for(let i=0;i<7;i++){
+        let d=new Date(base);
+        d.setDate(base.getDate()+i);
+        days.push(d);
+    }
+
+    let html='<h2>週シフト表</h2><div class="week-grid"><table><tr><th>スタッフ</th>';
+
+    ["月","火","水","木","金","土","日"].forEach(d=>{
+        html+="<th>"+d+"</th>";
+    });
+
+    html+="</tr>";
+
+    for(let staff in getStore().staff){
+
+        html+="<tr><td>"+staff+"</td>";
+
+        days.forEach(d=>{
+
+            let ds=
+                d.getFullYear()+"-"+
+                String(d.getMonth()+1).padStart(2,"0")+"-"+
+                String(d.getDate()).padStart(2,"0");
+
+            let txt="";
+
+            getStore().shifts.forEach(s=>{
+                if(s.name===staff && s.date===ds){
+                    txt += toHHMM(s.start)+"-"+toHHMM(s.end)+"<br>";
+                }
+            });
+
+            html+="<td>"+txt+"</td>";
+        });
+
+        html+="</tr>";
+    }
+
+    html+="</table></div>";
+    html+='<br><button onclick="document.getElementById(\'modal\').style.display=\'none\'">戻る</button>';
+
+    document.getElementById("modalContent").innerHTML=html;
+    document.getElementById("modal").style.display="flex";
+}
+
+function setTarget(){
+
+    let val=document.getElementById("targetInput").value;
+
+    if(!val) return;
+
+    let ym=
+        currentDate.getFullYear()+"-"+
+        String(currentDate.getMonth()+1).padStart(2,"0");
+
+    getStore().targets[ym]=parseInt(val);
+
+    save();
+    updateAll();
+}
+
+function getMonthTotal(){
+
+    let ym=
+        currentDate.getFullYear()+"-"+
+        String(currentDate.getMonth()+1).padStart(2,"0");
+
+    let total=0;
+
+    getStore().shifts.forEach(s=>{
+        if(s.date.startsWith(ym)){
+            total+=calcCost(s);
+        }
+    });
+
+    return Math.floor(total);
+}
+
+function updatePercent(){
+
+    let ym=
+        currentDate.getFullYear()+"-"+
+        String(currentDate.getMonth()+1).padStart(2,"0");
+
+    let target=getStore().targets[ym] || 0;
+    let total=getMonthTotal();
+
+    if(target>0){
+        let p=Math.floor(total/target*100);
+
+        document.getElementById("percentLabel").textContent=
+            p+"% (¥"+total+"/"+target+")";
+    }else{
+        document.getElementById("percentLabel").textContent=
+            "¥"+total;
+    }
+}
+
+function prevMonth(){
+    currentDate.setMonth(currentDate.getMonth()-1);
+    updateAll();
+}
+
+function nextMonth(){
+    currentDate.setMonth(currentDate.getMonth()+1);
+    updateAll();
+}
+
+function closeApp(){
+    alert("ブラウザ版では終了ボタンは無効です");
+}
+
+function updateAll(){
+    buildStores();
+    buildStaff();
+    buildCalendar();
+    updatePercent();
+}
+
+updateAll();
+
+</script>
+
+</body>
+</html>
